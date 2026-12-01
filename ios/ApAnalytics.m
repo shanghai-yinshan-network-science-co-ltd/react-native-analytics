@@ -16,4 +16,8 @@
   [ApLogManager sharedInstance];
 }
 
++ (void)configGatewaySignSecret:(NSString *)secret productCode:(NSString *)productCode{
+  [[ApNeworkManager sharedInstance] configGatewaySignSecret:secret productCode:productCode];
+}
+
 @end

@@ -20,6 +20,9 @@ NS_ASSUME_NONNULL_BEGIN
 //配置服务器地址和Apikey
 - (void)configServer:(NSString *)server apiKey:(NSString *)key;
 
+//配置网关签名（YS-HMAC-SHA256-V1）；secret 为空则不签名
+- (void)configGatewaySignSecret:(nullable NSString *)secret productCode:(nullable NSString *)productCode;
+
 //上传日志
 - (void)sendLog:(NSDictionary *)dicData completionHandler:(void (^)(BOOL success))block;
 

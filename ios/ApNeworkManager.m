@@ -10,10 +10,13 @@
 #import <UIKit/UIKit.h>
 #import <AdSupport/AdSupport.h>
 #import <AFNetworking/AFNetworking.h>
+#import "ApGatewaySigner.h"
 
 @interface ApNeworkManager (){
   NSString *serverUrl;
   NSString *apiKey;
+  NSString *gatewaySignSecret;
+  NSString *gatewayProductCode;
 }
 
 
@@ -47,6 +50,12 @@
     apiKey = key;
 }
 
+//配置网关签名；secret 为空则不签名
+- (void)configGatewaySignSecret:(NSString *)secret productCode:(NSString *)productCode{
+    gatewaySignSecret = secret;
+    gatewayProductCode = productCode;
+}
+
 //上传日志
 - (void)sendLog:(NSDictionary *)dicData completionHandler:(void (^)(BOOL success))block{
   NSData *data = [NSJSONSerialization dataWithJSONObject:dicData options:NSJSONWritingPrettyPrinted error:nil];
@@ -54,12 +63,10 @@
   NSString *parameters = [zipData base64EncodedStringWithOptions:0];
 
 
-  [[self sessionManage] POST:serverUrl parameters:@{@"content":parameters} headers:nil progress:^(NSProgress * _Nonnull uploadProgress) {
-    NSLog(@"uploadProgress-->%@",uploadProgress);
-  } success:^(NSURLSessionDataTask * _Nonnull task, id  _Nullable responseObject) {
+  [self postJSON:serverUrl parameters:@{@"content":parameters} success:^{
     block(true);
-  } failure:^(NSURLSessionDataTask * _Nullable task, NSError * _Nonnull error) {
-    [self task:task failureData:error callback:^(NSDictionary *response) {
+  } failure:^(NSURLResponse *response, NSError *error) {
+    [self response:response failureData:error callback:^(NSDictionary *result) {
       block(false);
     }];
   }];
@@ -142,12 +149,12 @@
   }
   NSDictionary *payload = [[self class] sanitizeEventTriggerPayload:dicData];
   __weak typeof(self) weakSelf = self;
-  [[self sessionManage] POST:url parameters:payload headers:nil progress:nil success:^(NSURLSessionDataTask * _Nonnull task, id  _Nullable responseObject) {
+  [self postJSON:url parameters:payload success:^{
     if (block) {
       block(YES);
     }
-  } failure:^(NSURLSessionDataTask * _Nullable task, NSError * _Nonnull error) {
-    [weakSelf task:task failureData:error callback:^(NSDictionary *response) {
+  } failure:^(NSURLResponse *response, NSError *error) {
+    [weakSelf response:response failureData:error callback:^(NSDictionary *result) {
       if (retry < 2) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((retry + 1) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
           [weakSelf sendEventTrigger:dicData retry:retry + 1 completionHandler:block];
@@ -163,8 +170,53 @@
 
 #pragma mark http methods
 
-- (void)task:(NSURLSessionDataTask *)task failureData:(NSError *)error callback:(void (^)(NSDictionary *response))block{
-    NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
+// POST JSON. With a gateway secret configured, sign the exact serialized body
+// and send it as one request; otherwise post as before.
+- (void)postJSON:(NSString *)url
+      parameters:(id)parameters
+         success:(void (^)(void))success
+         failure:(void (^)(NSURLResponse * _Nullable response, NSError * _Nullable error))failure{
+  AFHTTPSessionManager *manager = [self sessionManage];
+  if (gatewaySignSecret.length == 0) {
+    [manager POST:url parameters:parameters headers:nil progress:nil success:^(NSURLSessionDataTask * _Nonnull task, id  _Nullable responseObject) {
+      success();
+    } failure:^(NSURLSessionDataTask * _Nullable task, NSError * _Nonnull error) {
+      failure(task.response, error);
+    }];
+    return;
+  }
+
+  NSError *serializeError = nil;
+  NSMutableURLRequest *request = [manager.requestSerializer requestWithMethod:@"POST" URLString:url parameters:parameters error:&serializeError];
+  if (!request) {
+    failure(nil, serializeError);
+    return;
+  }
+  NSDictionary<NSString *, NSString *> *signedHeaders =
+    [ApGatewaySigner signedHeadersForMethod:@"POST"
+                                        url:request.URL
+                                       body:request.HTTPBody
+                                contentType:[request valueForHTTPHeaderField:@"Content-Type"] ?: @""
+                                     secret:gatewaySignSecret
+                                productCode:gatewayProductCode ?: @""
+                                   deviceId:[UIDevice currentDevice].identifierForVendor.UUIDString ?: @""
+                                 appVersion:[[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @""];
+  // Header names are case-insensitive, so "os" replaces the default "OS: iOS".
+  [signedHeaders enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
+    [request setValue:value forHTTPHeaderField:name];
+  }];
+  NSURLSessionDataTask *task = [manager dataTaskWithRequest:request uploadProgress:nil downloadProgress:nil completionHandler:^(NSURLResponse * _Nonnull response, id  _Nullable responseObject, NSError * _Nullable error) {
+    if (error) {
+      failure(response, error);
+    } else {
+      success();
+    }
+  }];
+  [task resume];
+}
+
+- (void)response:(NSURLResponse *)urlResponse failureData:(NSError *)error callback:(void (^)(NSDictionary *response))block{
+    NSHTTPURLResponse *response = (NSHTTPURLResponse *)urlResponse;
     NSInteger statusCode = response.statusCode;
     NSLog(@"statusCode === %li \n error====%@",statusCode, [error description]);
     block(@{@"success":@0});
