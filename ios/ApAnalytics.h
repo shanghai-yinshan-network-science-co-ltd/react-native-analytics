@@ -9,6 +9,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef void (^ApAnalyticsWAFSigningCompletion)(NSString * _Nullable token, NSError * _Nullable error);
+typedef void (^ApAnalyticsWAFSigner)(NSData *body, ApAnalyticsWAFSigningCompletion completion);
+
 @interface ApAnalytics : NSObject
 
 //埋点配置初始化
@@ -16,6 +19,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 //网关签名配置：上报经过 API 网关时调用；secret 为空则不签名
 + (void)configGatewaySignSecret:(nullable NSString *)secret productCode:(nullable NSString *)productCode;
+
+// Register before configServer:. The signer must complete each request exactly once.
++ (void)configWAFSigner:(nullable ApAnalyticsWAFSigner)signer;
 
 @end
 

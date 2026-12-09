@@ -20,4 +20,8 @@
   [[ApNeworkManager sharedInstance] configGatewaySignSecret:secret productCode:productCode];
 }
 
++ (void)configWAFSigner:(ApAnalyticsWAFSigner)signer{
+  [ApNeworkManager sharedInstance].wafSigner = signer;
+}
+
 @end

@@ -170,14 +170,14 @@
 
 #pragma mark http methods
 
-// POST JSON. With a gateway secret configured, sign the exact serialized body
-// and send it as one request; otherwise post as before.
+// Serialize once so both signers see the same bytes that are sent.
 - (void)postJSON:(NSString *)url
       parameters:(id)parameters
          success:(void (^)(void))success
          failure:(void (^)(NSURLResponse * _Nullable response, NSError * _Nullable error))failure{
   AFHTTPSessionManager *manager = [self sessionManage];
-  if (gatewaySignSecret.length == 0) {
+  ApAnalyticsWAFSigner wafSigner = self.wafSigner;
+  if (gatewaySignSecret.length == 0 && !wafSigner) {
     [manager POST:url parameters:parameters headers:nil progress:nil success:^(NSURLSessionDataTask * _Nonnull task, id  _Nullable responseObject) {
       success();
     } failure:^(NSURLSessionDataTask * _Nullable task, NSError * _Nonnull error) {
@@ -192,27 +192,43 @@
     failure(nil, serializeError);
     return;
   }
-  NSDictionary<NSString *, NSString *> *signedHeaders =
-    [ApGatewaySigner signedHeadersForMethod:@"POST"
-                                        url:request.URL
-                                       body:request.HTTPBody
-                                contentType:[request valueForHTTPHeaderField:@"Content-Type"] ?: @""
-                                     secret:gatewaySignSecret
-                                productCode:gatewayProductCode ?: @""
-                                   deviceId:[UIDevice currentDevice].identifierForVendor.UUIDString ?: @""
-                                 appVersion:[[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @""];
-  // Header names are case-insensitive, so "os" replaces the default "OS: iOS".
-  [signedHeaders enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
-    [request setValue:value forHTTPHeaderField:name];
-  }];
-  NSURLSessionDataTask *task = [manager dataTaskWithRequest:request uploadProgress:nil downloadProgress:nil completionHandler:^(NSURLResponse * _Nonnull response, id  _Nullable responseObject, NSError * _Nullable error) {
-    if (error) {
-      failure(response, error);
-    } else {
-      success();
+  NSData *body = request.HTTPBody ?: [NSData data];
+  if (gatewaySignSecret.length > 0) {
+    NSDictionary<NSString *, NSString *> *signedHeaders =
+      [ApGatewaySigner signedHeadersForMethod:@"POST"
+                                          url:request.URL
+                                         body:body
+                                  contentType:[request valueForHTTPHeaderField:@"Content-Type"] ?: @""
+                                       secret:gatewaySignSecret
+                                  productCode:gatewayProductCode ?: @""
+                                     deviceId:[UIDevice currentDevice].identifierForVendor.UUIDString ?: @""
+                                   appVersion:[[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @""];
+    [signedHeaders enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSString *value, BOOL *stop) {
+      [request setValue:value forHTTPHeaderField:name];
+    }];
+  }
+  void (^send)(void) = ^{
+    NSURLSessionDataTask *task = [manager dataTaskWithRequest:request uploadProgress:nil downloadProgress:nil completionHandler:^(NSURLResponse *response, id responseObject, NSError *error) {
+      if (error) {
+        failure(response, error);
+      } else {
+        success();
+      }
+    }];
+    [task resume];
+  };
+  if (!wafSigner) {
+    send();
+    return;
+  }
+  wafSigner(body, ^(NSString *token, NSError *error) {
+    if (error || token.length == 0) {
+      failure(nil, error ?: [NSError errorWithDomain:@"ApAnalyticsWAF" code:1 userInfo:nil]);
+      return;
     }
-  }];
-  [task resume];
+    [request setValue:token forHTTPHeaderField:@"wtoken"];
+    send();
+  });
 }
 
 - (void)response:(NSURLResponse *)urlResponse failureData:(NSError *)error callback:(void (^)(NSDictionary *response))block{
