@@ -177,7 +177,8 @@
          failure:(void (^)(NSURLResponse * _Nullable response, NSError * _Nullable error))failure{
   AFHTTPSessionManager *manager = [self sessionManage];
   ApAnalyticsWAFSigner wafSigner = self.wafSigner;
-  if (gatewaySignSecret.length == 0 && !wafSigner) {
+  ApAnalyticsWAFHeadersSigner wafHeadersSigner = self.wafHeadersSigner;
+  if (gatewaySignSecret.length == 0 && !wafSigner && !wafHeadersSigner) {
     [manager POST:url parameters:parameters headers:nil progress:nil success:^(NSURLSessionDataTask * _Nonnull task, id  _Nullable responseObject) {
       success();
     } failure:^(NSURLSessionDataTask * _Nullable task, NSError * _Nonnull error) {
@@ -217,6 +218,21 @@
     }];
     [task resume];
   };
+  if (wafHeadersSigner) {
+    wafHeadersSigner(body, ^(NSDictionary<NSString *, NSString *> *headers, NSError *error) {
+      NSString *token = headers[@"wtoken"];
+      NSString *whash = headers[@"ali_sign_whash"];
+      if (error || ![token isKindOfClass:NSString.class] || token.length == 0 ||
+          ![whash isKindOfClass:NSString.class] || whash.length == 0) {
+        failure(nil, error ?: [NSError errorWithDomain:@"ApAnalyticsWAF" code:2 userInfo:nil]);
+        return;
+      }
+      [request setValue:token forHTTPHeaderField:@"wtoken"];
+      [request setValue:whash forHTTPHeaderField:@"ali_sign_whash"];
+      send();
+    });
+    return;
+  }
   if (!wafSigner) {
     send();
     return;

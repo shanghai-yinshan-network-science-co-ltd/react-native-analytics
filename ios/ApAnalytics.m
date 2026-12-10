@@ -21,7 +21,13 @@
 }
 
 + (void)configWAFSigner:(ApAnalyticsWAFSigner)signer{
+  [ApNeworkManager sharedInstance].wafHeadersSigner = nil;
   [ApNeworkManager sharedInstance].wafSigner = signer;
+}
+
++ (void)configWAFHeadersSigner:(ApAnalyticsWAFHeadersSigner)signer{
+  [ApNeworkManager sharedInstance].wafSigner = nil;
+  [ApNeworkManager sharedInstance].wafHeadersSigner = signer;
 }
 
 @end
