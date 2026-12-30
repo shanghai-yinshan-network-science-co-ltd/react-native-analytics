@@ -50,17 +50,66 @@
   NSData *data = [NSJSONSerialization dataWithJSONObject:dicData options:NSJSONWritingPrettyPrinted error:nil];
   NSData *zipData = [data gzippedData];
   NSString *parameters = [zipData base64EncodedStringWithOptions:0];
+  NSDictionary *payload = @{@"content":parameters};
 
-
-  [[self sessionManage] POST:serverUrl parameters:@{@"content":parameters} headers:nil progress:^(NSProgress * _Nonnull uploadProgress) {
-    NSLog(@"uploadProgress-->%@",uploadProgress);
-  } success:^(NSURLSessionDataTask * _Nonnull task, id  _Nullable responseObject) {
-    block(true);
-  } failure:^(NSURLSessionDataTask * _Nullable task, NSError * _Nonnull error) {
-    [self task:task failureData:error callback:^(NSDictionary *response) {
-      block(false);
+  AFHTTPSessionManager *manager = [self sessionManage];
+  ApAnalyticsWAFSigner wafSigner = self.wafSigner;
+  ApAnalyticsWAFHeadersSigner wafHeadersSigner = self.wafHeadersSigner;
+  if (!wafSigner && !wafHeadersSigner) {
+    [manager POST:serverUrl parameters:payload headers:nil progress:^(NSProgress * _Nonnull uploadProgress) {
+      NSLog(@"uploadProgress-->%@",uploadProgress);
+    } success:^(NSURLSessionDataTask * _Nonnull task, id  _Nullable responseObject) {
+      block(true);
+    } failure:^(NSURLSessionDataTask * _Nullable task, NSError * _Nonnull error) {
+      [self task:task failureData:error callback:^(NSDictionary *response) {
+        block(false);
+      }];
     }];
-  }];
+    return;
+  }
+
+  NSError *serializeError = nil;
+  NSMutableURLRequest *request = [manager.requestSerializer requestWithMethod:@"POST" URLString:serverUrl parameters:payload error:&serializeError];
+  if (!request) {
+    block(false);
+    return;
+  }
+  NSData *body = request.HTTPBody ?: [NSData data];
+  void (^send)(void) = ^{
+    NSURLSessionDataTask *task = [manager dataTaskWithRequest:request uploadProgress:nil downloadProgress:nil completionHandler:^(NSURLResponse *response, id responseObject, NSError *error) {
+      if (error) {
+        [self task:(NSURLSessionDataTask *)task failureData:error callback:^(NSDictionary *response) {
+          block(false);
+        }];
+      } else {
+        block(true);
+      }
+    }];
+    [task resume];
+  };
+  if (wafHeadersSigner) {
+    wafHeadersSigner(body, ^(NSDictionary<NSString *, NSString *> *headers, NSError *error) {
+      NSString *token = headers[@"wtoken"];
+      NSString *whash = headers[@"ali_sign_whash"];
+      if (error || ![token isKindOfClass:NSString.class] || token.length == 0 ||
+          ![whash isKindOfClass:NSString.class] || whash.length == 0) {
+        block(false);
+        return;
+      }
+      [request setValue:token forHTTPHeaderField:@"wtoken"];
+      [request setValue:whash forHTTPHeaderField:@"ali_sign_whash"];
+      send();
+    });
+    return;
+  }
+  wafSigner(body, ^(NSString *token, NSError *error) {
+    if (error || token.length == 0) {
+      block(false);
+      return;
+    }
+    [request setValue:token forHTTPHeaderField:@"wtoken"];
+    send();
+  });
 }
 
 #pragma mark http methods

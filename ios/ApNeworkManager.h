@@ -6,11 +6,15 @@
 //
 
 #import <Foundation/Foundation.h>
+#import "ApAnalytics.h"
 #import "ApAnalyticsUtil.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 @interface ApNeworkManager : NSObject
+
+@property (atomic, copy, nullable) ApAnalyticsWAFSigner wafSigner;
+@property (atomic, copy, nullable) ApAnalyticsWAFHeadersSigner wafHeadersSigner;
 
 + (instancetype)sharedInstance;
 
